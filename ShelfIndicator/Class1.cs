@@ -8,20 +8,49 @@ using ScheduleOne.Storage;
 using TMPro;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "0.2.0", "Delgal")]
+[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "0.3.0", "Delgal")]
 [assembly: MelonGame("TVGS", "Schedule I")]
 
 namespace ShelfIndicator
 {
     public class ShelfIndicatorMod : MelonMod
     {
+        // Полиця, на яку зараз дивиться гравець
+        public static PlaceableStorageEntity AimedRack;
+
+        const float AimDistance = 4f;
+
         public override void OnInitializeMelon()
         {
             LoggerInstance.Msg("Shelf Indicator loaded!");
         }
+
+        float nextAimCheck;
+
+        public override void OnUpdate()
+        {
+            // Перевіряємо 10 разів на секунду, а не кожен кадр
+            if (Time.time < nextAimCheck)
+                return;
+            nextAimCheck = Time.time + 0.1f;
+
+            try
+            {
+                AimedRack = null;
+                var cam = Camera.main;
+                if (cam == null)
+                    return;
+
+                if (Physics.Raycast(cam.transform.position, cam.transform.forward, out RaycastHit hit, AimDistance))
+                    AimedRack = hit.collider.GetComponentInParent<PlaceableStorageEntity>();
+            }
+            catch (System.Exception e)
+            {
+                LoggerInstance.Error("Aim check failed: " + e);
+            }
+        }
     }
 
-    // Після кожного оновлення вмісту полиці оновлюємо напис
     [HarmonyPatch(typeof(StorageVisualizer), "RefreshVisuals")]
     public static class RefreshVisualsPatch
     {
@@ -30,7 +59,6 @@ namespace ShelfIndicator
             if (___itemSlots == null || ___itemSlots.Count == 0)
                 return;
 
-            // Тільки полиці та сховища, не станції
             var rack = __instance.GetComponentInParent<PlaceableStorageEntity>();
             if (rack == null)
                 return;
@@ -60,50 +88,60 @@ namespace ShelfIndicator
     public static class ShelfLabel
     {
         const string LabelName = "ShelfIndicatorLabel";
+        const string Background = "<mark=#000000AA>";
 
         public static void Refresh(PlaceableStorageEntity rack, float fill, Dictionary<string, int> totals)
         {
-            TextMeshPro tmp;
+            LabelController label;
             Transform existing = rack.transform.Find(LabelName);
 
             if (existing == null)
             {
                 var go = new GameObject(LabelName);
                 go.transform.SetParent(rack.transform, false);
+
+                var tmp = go.AddComponent<TextMeshPro>();
+                tmp.alignment = TextAlignmentOptions.Bottom;
+                tmp.rectTransform.pivot = new Vector2(0.5f, 0f);   // опорна точка знизу
+                tmp.rectTransform.sizeDelta = new Vector2(4f, 1f); // маленька рамка замість 20x5
+                tmp.fontSize = 1.5f;
+
                 go.transform.position = GetTopPosition(rack);
 
-                tmp = go.AddComponent<TextMeshPro>();
-                tmp.alignment = TextAlignmentOptions.Center;
-                tmp.fontSize = 3f;
-
-                go.AddComponent<LabelBillboard>();
+                label = go.AddComponent<LabelController>();
+                label.Rack = rack;
             }
             else
             {
-                tmp = existing.GetComponent<TextMeshPro>();
+                label = existing.GetComponent<LabelController>();
             }
 
-            if (tmp == null)
+            if (label == null)
                 return;
+
+            string percent = (fill * 100f).ToString("0") + "%";
 
             if (totals.Count == 0)
             {
-                tmp.color = Color.gray;
-                tmp.text = "Empty";
-                return;
+                label.Color = Color.gray;
+                label.ShortText = Background + "0%";
+                label.FullText = Background + "Empty";
+            }
+            else
+            {
+                label.Color = fill >= 0.66f ? Color.green : fill >= 0.33f ? Color.yellow : Color.red;
+                label.ShortText = Background + percent;
+
+                string lines = string.Join("\n", totals
+                    .OrderByDescending(kv => kv.Value)
+                    .Select(kv => kv.Key + ": " + kv.Value));
+
+                label.FullText = Background + "<size=130%>" + percent + "</size>\n" + lines;
             }
 
-            tmp.color = fill >= 0.66f ? Color.green : fill >= 0.33f ? Color.yellow : Color.red;
-
-            string top = string.Join("\n", totals
-                .OrderByDescending(kv => kv.Value)
-                .Take(2)
-                .Select(kv => kv.Key + ": " + kv.Value));
-
-            tmp.text = (fill * 100f).ToString("0") + "%\n<size=60%>" + top + "</size>";
+            label.MarkDirty();
         }
 
-        // Точка трохи вище за верх полиці
         static Vector3 GetTopPosition(PlaceableStorageEntity rack)
         {
             var renderers = rack.GetComponentsInChildren<Renderer>();
@@ -114,15 +152,28 @@ namespace ShelfIndicator
             foreach (var r in renderers)
                 b.Encapsulate(r.bounds);
 
-            return new Vector3(b.center.x, b.max.y + 0.3f, b.center.z);
+            return new Vector3(b.center.x, b.max.y + 0.15f, b.center.z);
         }
     }
 
-    // Повертає напис до камери і ховає його здалеку
-    public class LabelBillboard : MonoBehaviour
+    // Керує написом: що показувати, коли ховати, куди повертати
+    public class LabelController : MonoBehaviour
     {
-        const float MaxDistance = 10f;
+        const float ShortDistance = 8f;
+
+        public PlaceableStorageEntity Rack;
+        public string ShortText = "";
+        public string FullText = "";
+        public Color Color = Color.white;
+
         TextMeshPro tmp;
+        bool lastAimed;
+        bool dirty = true;
+
+        public void MarkDirty()
+        {
+            dirty = true;
+        }
 
         void Awake()
         {
@@ -136,9 +187,22 @@ namespace ShelfIndicator
                 return;
 
             Vector3 dir = transform.position - cam.transform.position;
-            tmp.enabled = dir.magnitude < MaxDistance;
-            if (tmp.enabled)
-                transform.rotation = Quaternion.LookRotation(dir);
+            bool aimed = ShelfIndicatorMod.AimedRack == Rack;
+
+            tmp.enabled = aimed || dir.magnitude < ShortDistance;
+            if (!tmp.enabled)
+                return;
+
+            // Міняємо текст лише коли щось змінилось
+            if (dirty || aimed != lastAimed)
+            {
+                tmp.text = aimed ? FullText : ShortText;
+                tmp.color = Color;
+                lastAimed = aimed;
+                dirty = false;
+            }
+
+            transform.rotation = Quaternion.LookRotation(dir);
         }
     }
 }
