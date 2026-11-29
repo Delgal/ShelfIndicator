@@ -413,7 +413,7 @@ namespace ShelfIndicator
                     full = Hex("#7CD992"); half = Hex("#F2D16B"); low = Hex("#F28B82"); empty = Hex("#9E9E9E");
                     break;
                 case ColorPreset.Neon:
-                    full = Hex("#39FF14"); half = Hex("#FFFF33"); low = Hex("#FF073A"); empty = Hex("#B0B0B0");
+                    full = Hex("#00FFFF"); half = Hex("#B026FF"); low = Hex("#FF10F0"); empty = Hex("#B0B0B0");
                     break;
                 case ColorPreset.Monochrome:
                     full = Hex("#FFFFFF"); half = Hex("#BBBBBB"); low = Hex("#777777"); empty = Hex("#555555");
