@@ -4,11 +4,12 @@ using HarmonyLib;
 using MelonLoader;
 using ScheduleOne.ItemFramework;
 using ScheduleOne.ObjectScripts;
+using ScheduleOne.PlayerScripts;
 using ScheduleOne.Storage;
 using TMPro;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "0.7.0", "Delgal")]
+[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "0.8.2", "Delgal")]
 [assembly: MelonGame("TVGS", "Schedule I")]
 
 namespace ShelfIndicator
@@ -19,6 +20,16 @@ namespace ShelfIndicator
         LeastFirst,
         Alphabetical
     }
+
+    // Групи сховищ, які можна вмикати окремо
+    public enum StorageKind
+    {
+        Placed,
+        Surface,
+        Other,
+        Cash
+    }
+
     public enum ColorPreset
     {
         Classic,
@@ -27,14 +38,18 @@ namespace ShelfIndicator
         Neon,
         Monochrome,
         Custom
-    }   
+    }
 
-        // Налаштування, які Mod Manager показує в телефоні.
+    // Налаштування, які Mod Manager показує в телефоні.
     // Номери в назвах задають порядок у меню (гравець їх не бачить)
     public static class Settings
     {
         public static MelonPreferences_Entry<bool> Enabled;
         public static MelonPreferences_Entry<bool> ShowDetailsOnAim;
+        public static MelonPreferences_Entry<bool> ShowPlaced;
+        public static MelonPreferences_Entry<bool> ShowSurface;
+        public static MelonPreferences_Entry<bool> ShowOther;
+        public static MelonPreferences_Entry<bool> ShowCash;
         public static MelonPreferences_Entry<ColorPreset> Preset;
         public static MelonPreferences_Entry<float> TextSize;
         public static MelonPreferences_Entry<float> HeightOffset;
@@ -61,6 +76,14 @@ namespace ShelfIndicator
                 "Show labels above storage");
             ShowDetailsOnAim = cat.CreateEntry("02_FullMode", true, "Full mode",
                 "Show full contents when looking at a shelf (off = percent only)");
+            ShowPlaced = cat.CreateEntry("02b_ShowPlaced", true, "Placed storage",
+                "Storage racks, cabinets, safes, briefcases");
+            ShowSurface = cat.CreateEntry("02c_ShowSurface", true, "Tables & wall shelves",
+                "Storage on tables and wall shelves");
+            ShowOther = cat.CreateEntry("02d_ShowOther", true, "Other storage",
+                "Dead drops and built-in storage");
+            ShowCash = cat.CreateEntry("02e_ShowCash", true, "Cash storage",
+                "Briefcases and other storage holding only cash");
             Preset = cat.CreateEntry("03_ColorPreset", ColorPreset.Classic, "Color preset",
                 "Ready-made colors. Colorblind = blue/white/orange. Custom = use HEX colors below");
             TextSize = cat.CreateEntry("04_TextSize", 1.5f, "Text size",
@@ -100,7 +123,12 @@ namespace ShelfIndicator
 
     public class ShelfIndicatorMod : MelonMod
     {
-        public static PlaceableStorageEntity AimedRack;
+        // Сховище, на яке зараз дивиться гравець
+        public static Transform AimedAnchor;
+
+        // Камера, знайдена раз на кадр (а не окремо для кожного напису)
+        public static Camera Cam;
+
         float nextAimCheck;
 
         public override void OnInitializeMelon()
@@ -117,23 +145,29 @@ namespace ShelfIndicator
 
         public override void OnUpdate()
         {
+            Cam = Camera.main;
+
+            // Оновлюємо сховища, які змінилися за цей кадр
+            StorageScanner.ProcessQueue();
+
+            // Перевіряємо 10 разів на секунду, а не кожен кадр
             if (Time.time < nextAimCheck)
                 return;
             nextAimCheck = Time.time + 0.1f;
 
             try
             {
-                AimedRack = null;
+                AimedAnchor = null;
                 if (!Settings.Enabled.Value)
                     return;
 
-                var cam = Camera.main;
+                var cam = Cam;
                 if (cam == null)
                     return;
 
                 if (Physics.Raycast(cam.transform.position, cam.transform.forward,
                         out RaycastHit hit, Settings.AimDistance.Value))
-                    AimedRack = hit.collider.GetComponentInParent<PlaceableStorageEntity>();
+                    AimedAnchor = StorageAnchors.Resolve(hit.collider);
             }
             catch (System.Exception e)
             {
@@ -142,24 +176,119 @@ namespace ShelfIndicator
         }
     }
 
-    [HarmonyPatch(typeof(StorageVisualizer), "RefreshVisuals")]
-    public static class RefreshVisualsPatch
+    // Визначає, до якого об'єкта "прив'язати" напис і до якої групи він належить
+    public static class StorageAnchors
     {
-        static void Postfix(StorageVisualizer __instance, List<ItemSlot> ___itemSlots)
+        public static Transform Resolve(Component c)
+        {
+            StorageKind kind;
+            return Resolve(c, out kind);
+        }
+
+        public static Transform Resolve(Component c, out StorageKind kind)
+        {
+            kind = StorageKind.Other;
+            if (c == null)
+                return null;
+
+            // Стоякові полиці, шафи, сейфи, кейси
+            var placeable = c.GetComponentInParent<PlaceableStorageEntity>();
+            if (placeable != null)
+            {
+                kind = StorageKind.Placed;
+                return placeable.transform;
+            }
+
+            // Столи й настінні полиці
+            var surface = c.GetComponentInParent<SurfaceStorageEntity>();
+            if (surface != null)
+            {
+                kind = StorageKind.Surface;
+                return surface.transform;
+            }
+
+            // Усе інше: нички, вбудовані сховища
+            var storage = c.GetComponentInParent<StorageEntity>();
+            if (storage != null)
+                return storage.transform;
+
+            return null;
+        }
+
+        public static bool IsShown(StorageKind kind)
+        {
+            switch (kind)
+            {
+                case StorageKind.Placed:
+                    return Settings.ShowPlaced.Value;
+                case StorageKind.Surface:
+                    return Settings.ShowSurface.Value;
+                case StorageKind.Cash:
+                    return Settings.ShowCash.Value;
+                default:
+                    return Settings.ShowOther.Value;
+            }
+        }
+    }
+
+    // Вміст сховища змінився — оновлюємо напис
+    [HarmonyPatch(typeof(StorageEntity), "ContentsChanged")]
+    public static class ContentsChangedPatch
+    {
+        static void Postfix(StorageEntity __instance)
+        {
+            // Не рахуємо одразу: при завантаженні сейву це викликається
+            // для кожного слота окремо. Збираємо в чергу й рахуємо раз на кадр.
+            StorageScanner.Queue(__instance);
+        }
+    }
+
+    public static class StorageScanner
+    {
+        static readonly HashSet<StorageEntity> pending = new HashSet<StorageEntity>();
+        static readonly List<StorageEntity> buffer = new List<StorageEntity>();
+
+        public static void Queue(StorageEntity storage)
+        {
+            if (storage != null)
+                pending.Add(storage);
+        }
+
+        public static void ProcessQueue()
+        {
+            if (pending.Count == 0)
+                return;
+
+            buffer.Clear();
+            buffer.AddRange(pending);
+            pending.Clear();
+
+            foreach (var storage in buffer)
+                Scan(storage);
+        }
+
+        public static void Scan(StorageEntity storage)
         {
             try
             {
-                if (___itemSlots == null || ___itemSlots.Count == 0)
+                if (storage == null || storage.ItemSlots == null || storage.ItemSlots.Count == 0)
                     return;
 
-                var rack = __instance.GetComponentInParent<PlaceableStorageEntity>();
-                if (rack == null)
+                // Не показуємо над гравцями (інвентар, рюкзаки з інших модів)
+                if (storage.GetComponentInParent<Player>() != null)
+                    return;
+
+                StorageKind kind;
+                Transform anchor = StorageAnchors.Resolve(storage, out kind);
+                if (anchor == null)
                     return;
 
                 float fillSum = 0f;
+                float cash = 0f;
+                bool hasCash = false;
                 var totals = new Dictionary<string, int>();
 
-                foreach (var slot in ___itemSlots)
+                foreach (var slot in storage.ItemSlots)
                 {
                     if (slot == null || slot.ItemInstance == null)
                         continue;
@@ -169,12 +298,26 @@ namespace ShelfIndicator
                     if (limit > 0)
                         fillSum += (float)qty / limit;
 
+                    // Гроші рахуємо сумою в $, а не кількістю пачок
+                    var cashInstance = slot.ItemInstance as CashInstance;
+                    if (cashInstance != null)
+                    {
+                        cash += cashInstance.Balance;
+                        hasCash = true;
+                        continue;
+                    }
+
                     string name = slot.ItemInstance.Name;
-                    totals[name] = totals.TryGetValue(name, out int t) ? t + qty : qty;
+                    int t;
+                    totals[name] = totals.TryGetValue(name, out t) ? t + qty : qty;
                 }
 
-                float fill = fillSum / ___itemSlots.Count;
-                ShelfLabel.Refresh(rack, fill, totals);
+                // Сховища лише з грошима (кейси) — окрема група
+                if (hasCash && totals.Count == 0)
+                    kind = StorageKind.Cash;
+
+                float fill = fillSum / storage.ItemSlots.Count;
+                ShelfLabel.Refresh(anchor, kind, fill, totals, hasCash ? cash : -1f);
             }
             catch (System.Exception e)
             {
@@ -187,15 +330,18 @@ namespace ShelfIndicator
     {
         const string LabelName = "ShelfIndicatorLabel";
 
-        public static void Refresh(PlaceableStorageEntity rack, float fill, Dictionary<string, int> totals)
+        public static void Refresh(Transform anchor, StorageKind kind, float fill, Dictionary<string, int> totals, float cash)
         {
             LabelController label;
-            Transform existing = rack.transform.Find(LabelName);
+            Transform existing = anchor.Find(LabelName);
 
             if (existing == null)
             {
+                // Рахуємо верх сховища ДО того, як додати напис
+                Vector3 top = GetTopPosition(anchor);
+
                 var go = new GameObject(LabelName);
-                go.transform.SetParent(rack.transform, false);
+                go.transform.SetParent(anchor, false);
 
                 var tmp = go.AddComponent<TextMeshPro>();
                 tmp.alignment = TextAlignmentOptions.Bottom;
@@ -204,8 +350,8 @@ namespace ShelfIndicator
                 tmp.fontSize = Settings.TextSize.Value;
 
                 label = go.AddComponent<LabelController>();
-                label.Rack = rack;
-                label.BasePosition = GetTopPosition(rack);
+                label.Anchor = anchor;
+                label.LocalTop = anchor.InverseTransformPoint(top);
             }
             else
             {
@@ -215,23 +361,36 @@ namespace ShelfIndicator
             if (label == null)
                 return;
 
+            label.Kind = kind;
             label.Fill = fill;
             label.Totals = totals;
+            label.Cash = cash;
             label.MarkDirty();
         }
 
-        // Верх полиці (висоту над ним задає налаштування)
-        static Vector3 GetTopPosition(PlaceableStorageEntity rack)
+        // Верх сховища (висоту над ним задає налаштування)
+        static Vector3 GetTopPosition(Transform anchor)
         {
-            var renderers = rack.GetComponentsInChildren<Renderer>();
-            if (renderers.Length == 0)
-                return rack.transform.position + Vector3.up * 2f;
+            var renderers = anchor.GetComponentsInChildren<Renderer>();
+            if (renderers.Length > 0)
+            {
+                Bounds b = renderers[0].bounds;
+                foreach (var r in renderers)
+                    b.Encapsulate(r.bounds);
+                return new Vector3(b.center.x, b.max.y, b.center.z);
+            }
 
-            Bounds b = renderers[0].bounds;
-            foreach (var r in renderers)
-                b.Encapsulate(r.bounds);
+            // Невидимі сховища (вбудовані) — пробуємо колайдери
+            var colliders = anchor.GetComponentsInChildren<Collider>();
+            if (colliders.Length > 0)
+            {
+                Bounds b = colliders[0].bounds;
+                foreach (var c in colliders)
+                    b.Encapsulate(c.bounds);
+                return new Vector3(b.center.x, b.max.y, b.center.z);
+            }
 
-            return new Vector3(b.center.x, b.max.y, b.center.z);
+            return anchor.position + Vector3.up * 0.5f;
         }
     }
 
@@ -249,9 +408,11 @@ namespace ShelfIndicator
 
         const float FadeTime = 0.5f;
 
-        public PlaceableStorageEntity Rack;
-        public Vector3 BasePosition;
+        public Transform Anchor;
+        public Vector3 LocalTop;
+        public StorageKind Kind;
         public float Fill;
+        public float Cash = -1f; // -1 = грошей немає
         public Dictionary<string, int> Totals = new Dictionary<string, int>();
 
         TextMeshPro tmp;
@@ -259,8 +420,17 @@ namespace ShelfIndicator
         bool dirty = true;
         float shownAt;
         bool wasInRange;
+        float nextRangeCheck;
 
-        bool IsEmpty => Totals == null || Totals.Count == 0;
+        bool HasCash
+        {
+            get { return Cash >= 0f; }
+        }
+
+        bool IsEmpty
+        {
+            get { return (Totals == null || Totals.Count == 0) && !HasCash; }
+        }
 
         public void MarkDirty()
         {
@@ -281,22 +451,32 @@ namespace ShelfIndicator
 
         void LateUpdate()
         {
-            if (tmp == null)
+            if (tmp == null || Anchor == null)
                 return;
 
-            if (!Settings.Enabled.Value)
+            if (!Settings.Enabled.Value || !StorageAnchors.IsShown(Kind))
             {
                 tmp.enabled = false;
                 return;
             }
 
-            var cam = Camera.main;
+            var cam = ShelfIndicatorMod.Cam;
             if (cam == null)
                 return;
 
+            bool aimed = Settings.ShowDetailsOnAim.Value && ShelfIndicatorMod.AimedAnchor == Anchor;
+
+            // Далекі написи перевіряємо лише 4 рази на секунду
+            if (!aimed && !wasInRange && Time.time < nextRangeCheck)
+                return;
+
+            // Напис рухається разом зі сховищем (переставили полицю, їде машина)
+            transform.position = Anchor.TransformPoint(LocalTop) + Vector3.up * Settings.HeightOffset.Value;
+
             Vector3 dir = transform.position - cam.transform.position;
-            bool aimed = Settings.ShowDetailsOnAim.Value && ShelfIndicatorMod.AimedRack == Rack;
             bool inRange = dir.magnitude < Settings.NearbyDistance.Value;
+            if (!inRange)
+                nextRangeCheck = Time.time + 0.25f;
 
             // Зайшли в радіус або відвели погляд — запускаємо таймер заново
             if (inRange && !wasInRange)
@@ -320,7 +500,6 @@ namespace ShelfIndicator
 
             if (dirty || aimed != lastAimed)
             {
-                transform.position = BasePosition + Vector3.up * Settings.HeightOffset.Value;
                 tmp.text = BackgroundTag() + (aimed ? BuildFullText() : BuildShortText());
                 tmp.color = GetColor();
                 tmp.fontSize = Settings.TextSize.Value;
@@ -339,15 +518,32 @@ namespace ShelfIndicator
             return (Fill * 100f).ToString("0") + "%";
         }
 
+        string Money()
+        {
+            return "$" + Cash.ToString("N0");
+        }
+
         string BuildShortText()
         {
-            return IsEmpty ? "0%" : Percent();
+            if (IsEmpty)
+                return "0%";
+
+            // Для сховищ з грошима — відсоток і сума
+            if (HasCash)
+                return Percent() + "\n<size=70%>" + Money() + "</size>";
+
+            return Percent();
         }
 
         string BuildFullText()
         {
             if (IsEmpty)
                 return "Empty";
+
+            var lines = new List<string>();
+
+            if (HasCash)
+                lines.Add("Cash: " + Money());
 
             IEnumerable<KeyValuePair<string, int>> items;
             switch (Settings.SortOrder.Value)
@@ -367,11 +563,11 @@ namespace ShelfIndicator
             int max = Settings.MaxItems.Value;
             var shown = max > 0 ? list.Take(max) : list;
 
-            string lines = string.Join("\n", shown.Select(kv => kv.Key + ": " + kv.Value));
+            lines.AddRange(shown.Select(kv => kv.Key + ": " + kv.Value));
             if (max > 0 && list.Count > max)
-                lines += "\n<size=80%>+" + (list.Count - max) + " more</size>";
+                lines.Add("<size=80%>+" + (list.Count - max) + " more</size>");
 
-            return "<size=130%>" + Percent() + "</size>\n" + lines;
+            return "<size=130%>" + Percent() + "</size>\n" + string.Join("\n", lines.ToArray());
         }
 
         // Тег темного фону з потрібною прозорістю, напр. <mark=#000000CC>
@@ -388,7 +584,8 @@ namespace ShelfIndicator
 
         Color GetColor()
         {
-            GetPalette(out Color full, out Color half, out Color low, out Color empty);
+            Color full, half, low, empty;
+            GetPalette(out full, out half, out low, out empty);
 
             if (IsEmpty)
                 return empty;
@@ -438,7 +635,8 @@ namespace ShelfIndicator
         // Якщо гравець вписав неправильний колір — беремо стандартний
         static Color ParseColor(string hex, Color fallback)
         {
-            return ColorUtility.TryParseHtmlString(hex, out Color c) ? c : fallback;
+            Color c;
+            return ColorUtility.TryParseHtmlString(hex, out c) ? c : fallback;
         }
     }
 }
