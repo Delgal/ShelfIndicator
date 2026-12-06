@@ -1,18 +1,28 @@
-﻿// Версія для звичайної гілки гри (IL2CPP)
+﻿// Один код для обох гілок гри.
+// IL2CPP-проєкт (звичайна гілка) задає символ IL2CPP, Mono-проєкт (alternate) — ні.
+// Усе, що відрізняється, позначено #if IL2CPP ... #else ... #endif
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using MelonLoader;
+using UnityEngine;
+#if IL2CPP
 using Il2CppInterop.Runtime.Injection;
 using Il2CppScheduleOne.ItemFramework;
 using Il2CppScheduleOne.ObjectScripts;
 using Il2CppScheduleOne.PlayerScripts;
 using Il2CppScheduleOne.Storage;
 using Il2CppTMPro;
-using MelonLoader;
-using UnityEngine;
+#else
+using ScheduleOne.ItemFramework;
+using ScheduleOne.ObjectScripts;
+using ScheduleOne.PlayerScripts;
+using ScheduleOne.Storage;
+using TMPro;
+#endif
 
-[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "0.9.0", "Delgal")]
+[assembly: MelonInfo(typeof(ShelfIndicator.ShelfIndicatorMod), "Shelf Indicator", "1.0.0", "Delgal")]
 [assembly: MelonGame("TVGS", "Schedule I")]
 
 namespace ShelfIndicator
@@ -27,10 +37,20 @@ namespace ShelfIndicator
     // Групи сховищ, які можна вмикати окремо
     public enum StorageKind
     {
-        Placed,
-        Surface,
-        Other,
-        Cash
+        Racks,
+        Cabinets,
+        Tables,
+        Beds,
+        Cash,
+        Other
+    }
+
+    // Що показувати в короткому написі
+    public enum LabelStyle
+    {
+        Percent,
+        Bar,
+        Both
     }
 
     public enum ColorPreset
@@ -49,13 +69,17 @@ namespace ShelfIndicator
     {
         public static MelonPreferences_Entry<bool> Enabled;
         public static MelonPreferences_Entry<bool> ShowDetailsOnAim;
-        public static MelonPreferences_Entry<bool> ShowPlaced;
-        public static MelonPreferences_Entry<bool> ShowSurface;
-        public static MelonPreferences_Entry<bool> ShowOther;
+        public static MelonPreferences_Entry<bool> ShowRacks;
+        public static MelonPreferences_Entry<bool> ShowCabinets;
+        public static MelonPreferences_Entry<bool> ShowTables;
+        public static MelonPreferences_Entry<bool> ShowBeds;
         public static MelonPreferences_Entry<bool> ShowCash;
+        public static MelonPreferences_Entry<bool> ShowOther;
         public static MelonPreferences_Entry<ColorPreset> Preset;
         public static MelonPreferences_Entry<float> TextSize;
-        public static MelonPreferences_Entry<float> HeightOffset;
+        public static MelonPreferences_Entry<LabelStyle> Style;
+        public static MelonPreferences_Entry<int> HeightCm;
+        public static MelonPreferences_Entry<bool> AutoHide;
         public static MelonPreferences_Entry<float> NearbyDistance;
         public static MelonPreferences_Entry<float> AimDistance;
         public static MelonPreferences_Entry<float> HideAfter;
@@ -79,26 +103,34 @@ namespace ShelfIndicator
                 "Show labels above storage");
             ShowDetailsOnAim = cat.CreateEntry("02_FullMode", true, "Full mode",
                 "Show full contents when looking at a shelf (off = percent only)");
-            ShowPlaced = cat.CreateEntry("02b_ShowPlaced", true, "Placed storage",
-                "Storage racks, cabinets, safes, briefcases");
-            ShowSurface = cat.CreateEntry("02c_ShowSurface", true, "Tables & wall shelves",
-                "Storage on tables and wall shelves");
-            ShowOther = cat.CreateEntry("02d_ShowOther", true, "Other storage",
-                "Dead drops and built-in storage");
-            ShowCash = cat.CreateEntry("02e_ShowCash", true, "Cash storage",
+            ShowRacks = cat.CreateEntry("02b_ShowRacks", true, "Storage racks",
+                "Small, medium and large storage racks");
+            ShowCabinets = cat.CreateEntry("02c_ShowCabinets", true, "Cabinets & lockers",
+                "Closets, lockers, display cabinets, safes");
+            ShowTables = cat.CreateEntry("02d_ShowTables", true, "Tables & wall shelves",
+                "Tables, plastic tables and wall-mounted shelves");
+            ShowBeds = cat.CreateEntry("02e_ShowBeds", true, "Employee beds",
+                "Beds with your employees' pay");
+            ShowCash = cat.CreateEntry("02f_ShowCash", true, "Cash storage",
                 "Briefcases and other storage holding only cash");
+            ShowOther = cat.CreateEntry("02g_ShowOther", true, "Other storage",
+                "Dead drops and built-in storage");
             Preset = cat.CreateEntry("03_ColorPreset", ColorPreset.Classic, "Color preset",
                 "Ready-made colors. Colorblind = blue/white/orange. Custom = use HEX colors below");
+            Style = cat.CreateEntry("03b_LabelStyle", LabelStyle.Percent, "Label style",
+                "Percent, fill bar or both");
             TextSize = cat.CreateEntry("04_TextSize", 1.5f, "Text size",
                 "Size of the label text");
-            HeightOffset = cat.CreateEntry("05_Height", 0.15f, "Label height",
-                "Height (meters) of the label above the shelf");
+            HeightCm = cat.CreateEntry("05_HeightCm", 15, "Label height (cm)",
+                "Height of the label above the storage, in centimeters");
             NearbyDistance = cat.CreateEntry("06_LabelDistance", 8f, "Label distance",
                 "How far (meters) percent labels are visible");
             AimDistance = cat.CreateEntry("07_AimDistance", 4f, "Aim distance",
                 "How far (meters) you can look at a shelf to see details");
-            HideAfter = cat.CreateEntry("08_HideAfter", 5f, "Hide after (sec)",
-                "Percent labels fade out after this many seconds (0 = never)");
+            AutoHide = cat.CreateEntry("08_AutoHide", true, "Auto-hide",
+                "Labels fade out after a few seconds (off = always visible)");
+            HideAfter = cat.CreateEntry("08b_HideAfter", 5f, "Hide after (sec)",
+                "How many seconds labels stay visible before fading out");
             ShowBackground = cat.CreateEntry("09_ShowBackground", true, "Show background",
                 "Dark background behind the text");
             BackgroundOpacity = cat.CreateEntry("10_BackgroundOpacity", 80, "Background opacity %",
@@ -133,14 +165,22 @@ namespace ShelfIndicator
         public static Camera Cam;
 
         float nextAimCheck;
+        float nextRescan;
+        float worldReadyAt = -1f;
 
         public override void OnInitializeMelon()
         {
+#if IL2CPP
             // У IL2CPP свої класи-компоненти треба "зареєструвати" в грі
             ClassInjector.RegisterTypeInIl2Cpp<LabelController>();
+#endif
 
             Settings.Init();
-            LoggerInstance.Msg("Shelf Indicator loaded!");
+#if IL2CPP
+            LoggerInstance.Msg("Shelf Indicator loaded! (default branch, IL2CPP)");
+#else
+            LoggerInstance.Msg("Shelf Indicator loaded! (alternate branch, Mono)");
+#endif
         }
 
         // Викликається, коли гравець зберіг налаштування
@@ -155,6 +195,15 @@ namespace ShelfIndicator
 
             // Оновлюємо сховища, які змінилися за цей кадр
             StorageScanner.ProcessQueue();
+
+            // Раз на 10 секунд шукаємо сховища без напису (порожні після завантаження,
+            // щойно поставлені). Ті, що вже мають напис, не чіпаємо
+            if (Time.time >= nextRescan)
+            {
+                nextRescan = Time.time + 10f;
+                if (WorldReady())
+                    StorageScanner.QueueUnlabeled();
+            }
 
             // Перевіряємо 10 разів на секунду, а не кожен кадр
             if (Time.time < nextAimCheck)
@@ -171,14 +220,54 @@ namespace ShelfIndicator
                 if (cam == null)
                     return;
 
-                if (Physics.Raycast(cam.transform.position, cam.transform.forward,
-                        out RaycastHit hit, Settings.AimDistance.Value))
-                    AimedAnchor = StorageAnchors.Resolve(hit.collider);
+                // Беремо найближче сховище на лінії погляду. Невидимі зони (тригери)
+                // пропускаємо, а справжня стіна перед сховищем його закриває
+                var hits = Physics.RaycastAll(cam.transform.position, cam.transform.forward,
+                    Settings.AimDistance.Value);
+                Transform best = null;
+                float bestDist = float.MaxValue;
+                float wallDist = float.MaxValue;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    var col = hits[i].collider;
+                    if (col == null)
+                        continue;
+                    float d = hits[i].distance;
+                    var anchor = StorageAnchors.Resolve(col);
+                    if (anchor != null)
+                    {
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            best = anchor;
+                        }
+                    }
+                    else if (!col.isTrigger && d < wallDist)
+                    {
+                        wallDist = d;
+                    }
+                }
+                if (best != null && bestDist <= wallDist + 0.05f)
+                    AimedAnchor = best;
             }
             catch (System.Exception e)
             {
                 LoggerInstance.Error("Aim check failed: " + e);
             }
+        }
+
+        // Світ точно завантажений: гравець уже з'явився і минуло ще 10 секунд.
+        // Під час завантаження сейву сховища ще не готові, і чіпати їх небезпечно
+        bool WorldReady()
+        {
+            if (Player.Local == null)
+            {
+                worldReadyAt = -1f;
+                return false;
+            }
+            if (worldReadyAt < 0f)
+                worldReadyAt = Time.time;
+            return Time.time - worldReadyAt >= 10f;
         }
     }
 
@@ -187,31 +276,18 @@ namespace ShelfIndicator
     {
         public static Transform Resolve(Component c)
         {
-            StorageKind kind;
-            return Resolve(c, out kind);
-        }
-
-        public static Transform Resolve(Component c, out StorageKind kind)
-        {
-            kind = StorageKind.Other;
             if (c == null)
                 return null;
 
-            // Стоякові полиці, шафи, сейфи, кейси
+            // Стійки, шафи, сейфи, кейси, ліжка
             var placeable = c.GetComponentInParent<PlaceableStorageEntity>();
             if (placeable != null)
-            {
-                kind = StorageKind.Placed;
                 return placeable.transform;
-            }
 
             // Столи й настінні полиці
             var surface = c.GetComponentInParent<SurfaceStorageEntity>();
             if (surface != null)
-            {
-                kind = StorageKind.Surface;
                 return surface.transform;
-            }
 
             // Усе інше: нички, вбудовані сховища
             var storage = c.GetComponentInParent<StorageEntity>();
@@ -221,14 +297,38 @@ namespace ShelfIndicator
             return null;
         }
 
+        // Група за назвою об'єкта в грі, напр. "StorageRack_Large(Clone)"
+        public static StorageKind Classify(Transform anchor, bool cashOnly)
+        {
+            string n = anchor.name.ToLowerInvariant();
+
+            // Ліжка першими: у них завжди лише гроші (зарплата працівника)
+            if (n.Contains("bed"))
+                return StorageKind.Beds;
+            if (cashOnly)
+                return StorageKind.Cash;
+            if (n.Contains("storagerack"))
+                return StorageKind.Racks;
+            if (n.Contains("closet") || n.Contains("locker") || n.Contains("cabinet")
+                || n.Contains("safe") || n.Contains("fridge"))
+                return StorageKind.Cabinets;
+            if (n.Contains("table") || n.Contains("shelf"))
+                return StorageKind.Tables;
+            return StorageKind.Other;
+        }
+
         public static bool IsShown(StorageKind kind)
         {
             switch (kind)
             {
-                case StorageKind.Placed:
-                    return Settings.ShowPlaced.Value;
-                case StorageKind.Surface:
-                    return Settings.ShowSurface.Value;
+                case StorageKind.Racks:
+                    return Settings.ShowRacks.Value;
+                case StorageKind.Cabinets:
+                    return Settings.ShowCabinets.Value;
+                case StorageKind.Tables:
+                    return Settings.ShowTables.Value;
+                case StorageKind.Beds:
+                    return Settings.ShowBeds.Value;
                 case StorageKind.Cash:
                     return Settings.ShowCash.Value;
                 default:
@@ -252,13 +352,46 @@ namespace ShelfIndicator
     public static class StorageScanner
     {
         // Ключ — адреса об'єкта в грі, щоб одне сховище не потрапило в чергу двічі
+#if IL2CPP
         static readonly Dictionary<IntPtr, StorageEntity> pending = new Dictionary<IntPtr, StorageEntity>();
+#else
+        static readonly Dictionary<StorageEntity, StorageEntity> pending = new Dictionary<StorageEntity, StorageEntity>();
+#endif
         static readonly List<StorageEntity> buffer = new List<StorageEntity>();
 
         public static void Queue(StorageEntity storage)
         {
             if (storage != null)
+#if IL2CPP
                 pending[storage.Pointer] = storage;
+#else
+                pending[storage] = storage;
+#endif
+        }
+
+        // Ставить у чергу всі сховища, над якими ще немає напису
+        public static void QueueUnlabeled()
+        {
+            try
+            {
+                if (!Settings.Enabled.Value)
+                    return;
+
+                var all = UnityEngine.Object.FindObjectsOfType<StorageEntity>();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var storage = all[i];
+                    if (storage == null || !storage.gameObject.activeInHierarchy)
+                        continue;
+                    Transform anchor = StorageAnchors.Resolve(storage);
+                    if (anchor != null && !ShelfLabel.HasLabel(anchor))
+                        Queue(storage);
+                }
+            }
+            catch (System.Exception e)
+            {
+                Melon<ShelfIndicatorMod>.Logger.Error("Storage search failed: " + e);
+            }
         }
 
         public static void ProcessQueue()
@@ -285,8 +418,7 @@ namespace ShelfIndicator
                 if (storage.GetComponentInParent<Player>() != null)
                     return;
 
-                StorageKind kind;
-                Transform anchor = StorageAnchors.Resolve(storage, out kind);
+                Transform anchor = StorageAnchors.Resolve(storage);
                 if (anchor == null)
                     return;
 
@@ -308,7 +440,11 @@ namespace ShelfIndicator
                         fillSum += (float)qty / limit;
 
                     // Гроші рахуємо сумою в $, а не кількістю пачок
+#if IL2CPP
                     var cashInstance = slot.ItemInstance.TryCast<CashInstance>();
+#else
+                    var cashInstance = slot.ItemInstance as CashInstance;
+#endif
                     if (cashInstance != null)
                     {
                         cash += cashInstance.Balance;
@@ -321,9 +457,7 @@ namespace ShelfIndicator
                     totals[name] = totals.TryGetValue(name, out t) ? t + qty : qty;
                 }
 
-                // Сховища лише з грошима (кейси) — окрема група
-                if (hasCash && totals.Count == 0)
-                    kind = StorageKind.Cash;
+                StorageKind kind = StorageAnchors.Classify(anchor, hasCash && totals.Count == 0);
 
                 float fill = fillSum / storage.ItemSlots.Count;
                 ShelfLabel.Refresh(anchor, kind, fill, totals, hasCash ? cash : -1f);
@@ -338,6 +472,11 @@ namespace ShelfIndicator
     public static class ShelfLabel
     {
         const string LabelName = "ShelfIndicatorLabel";
+
+        public static bool HasLabel(Transform anchor)
+        {
+            return anchor.Find(LabelName) != null;
+        }
 
         public static void Refresh(Transform anchor, StorageKind kind, float fill, Dictionary<string, int> totals, float cash)
         {
@@ -374,7 +513,7 @@ namespace ShelfIndicator
             label.Fill = fill;
             label.Totals = totals;
             label.Cash = cash;
-            label.MarkDirty();
+            label.Redraw();
         }
 
         // Верх сховища (висоту над ним задає налаштування)
@@ -405,8 +544,10 @@ namespace ShelfIndicator
 
     public class LabelController : MonoBehaviour
     {
+#if IL2CPP
         // Обов'язковий конструктор для класів, зареєстрованих в IL2CPP
         public LabelController(IntPtr ptr) : base(ptr) { }
+#endif
 
         // Усі написи, щоб оновити їх після зміни налаштувань
         static readonly List<LabelController> all = new List<LabelController>();
@@ -415,7 +556,7 @@ namespace ShelfIndicator
         {
             foreach (var l in all)
                 if (l != null)
-                    l.MarkDirty();
+                    l.Redraw();
         }
 
         const float FadeTime = 0.5f;
@@ -432,6 +573,7 @@ namespace ShelfIndicator
         bool dirty = true;
         float shownAt;
         bool wasInRange;
+        bool wasInView;
         float nextRangeCheck;
 
         bool HasCash
@@ -444,16 +586,36 @@ namespace ShelfIndicator
             get { return (Totals == null || Totals.Count == 0) && !HasCash; }
         }
 
-        public void MarkDirty()
+        public void Redraw()
         {
             dirty = true;
             shownAt = Time.time; // вміст змінився — показуємо знову
         }
 
+        // Звичайний матеріал тексту і "поверх усього" для напису, на який дивимось
+        Material normalMat;
+        static Material overlayMat;
+
         public void Awake()
         {
             tmp = GetComponent<TextMeshPro>();
+            if (tmp != null)
+                normalMat = tmp.fontSharedMaterial;
             all.Add(this);
+        }
+
+        // Напис, на який дивиться гравець, не ховається за стелею чи стіною
+        void SetOnTop(bool onTop)
+        {
+            if (normalMat == null)
+                return;
+            if (onTop && overlayMat == null)
+            {
+                overlayMat = new Material(normalMat);
+                overlayMat.SetFloat("unity_GUIZTestMode", 8f); // 8 = Always
+                overlayMat.renderQueue = 4000;
+            }
+            tmp.fontSharedMaterial = onTop ? overlayMat : normalMat;
         }
 
         public void OnDestroy()
@@ -483,24 +645,38 @@ namespace ShelfIndicator
                 return;
 
             // Напис рухається разом зі сховищем (переставили полицю, їде машина)
-            transform.position = Anchor.TransformPoint(LocalTop) + Vector3.up * Settings.HeightOffset.Value;
+            transform.position = Anchor.TransformPoint(LocalTop) + Vector3.up * (Settings.HeightCm.Value / 100f);
 
             Vector3 dir = transform.position - cam.transform.position;
             bool inRange = dir.magnitude < Settings.NearbyDistance.Value;
             if (!inRange)
                 nextRangeCheck = Time.time + 0.25f;
 
-            // Зайшли в радіус або відвели погляд — запускаємо таймер заново
+            // Чи потрапляє сховище в кадр
+            Vector3 vp = cam.WorldToViewportPoint(transform.position);
+            bool inView = vp.z > 0f && vp.x > -0.05f && vp.x < 1.05f && vp.y > -0.05f && vp.y < 1.05f;
+
+            // Зайшли в радіус, повернулись до сховища або відвели погляд — таймер заново
             if (inRange && !wasInRange)
+                shownAt = Time.time;
+            if (inView && !wasInView)
                 shownAt = Time.time;
             if (lastAimed && !aimed)
                 shownAt = Time.time;
             wasInRange = inRange;
+            wasInView = inView;
+
+            // Поза кадром нічого не малюємо й не рахуємо
+            if (!inView && !aimed)
+            {
+                tmp.enabled = false;
+                return;
+            }
 
             // Плавне зникання після HideAfter секунд
             float fade = 1f;
             float hideAfter = Settings.HideAfter.Value;
-            if (!aimed && hideAfter > 0f)
+            if (!aimed && Settings.AutoHide.Value && hideAfter > 0f)
             {
                 float over = Time.time - shownAt - hideAfter;
                 fade = 1f - Mathf.Clamp01(over / FadeTime);
@@ -515,6 +691,8 @@ namespace ShelfIndicator
                 tmp.text = BackgroundTag() + (aimed ? BuildFullText() : BuildShortText());
                 tmp.color = GetColor();
                 tmp.fontSize = Settings.TextSize.Value;
+                if (aimed != lastAimed)
+                    SetOnTop(aimed);
                 lastAimed = aimed;
                 dirty = false;
             }
@@ -530,6 +708,29 @@ namespace ShelfIndicator
             return (Fill * 100f).ToString("0") + "%";
         }
 
+        // Смужка заповнення з 20 рисок: заповнена частина яскрава, решта тьмяна.
+        // Звичайні риски "|", бо шрифт гри може не мати спецсимволів
+        string Bar()
+        {
+            const int steps = 20;
+            int filled = Mathf.Clamp(Mathf.RoundToInt(Fill * steps), 0, steps);
+            return "<b>" + new string('|', filled) + "<alpha=#44>" + new string('|', steps - filled) + "<alpha=#FF></b>";
+        }
+
+        // Відсоток, смужка або обидва — залежно від налаштування
+        string FillText()
+        {
+            switch (Settings.Style.Value)
+            {
+                case LabelStyle.Bar:
+                    return Bar();
+                case LabelStyle.Both:
+                    return Percent() + "\n<size=60%>" + Bar() + "</size>";
+                default:
+                    return Percent();
+            }
+        }
+
         string Money()
         {
             return "$" + Cash.ToString("N0");
@@ -538,13 +739,13 @@ namespace ShelfIndicator
         string BuildShortText()
         {
             if (IsEmpty)
-                return "0%";
+                return Settings.Style.Value == LabelStyle.Percent ? "0%" : FillText();
 
-            // Для сховищ з грошима — відсоток і сума
+            // Для сховищ з грошима — заповнення і сума
             if (HasCash)
-                return Percent() + "\n<size=70%>" + Money() + "</size>";
+                return FillText() + "\n<size=70%>" + Money() + "</size>";
 
-            return Percent();
+            return FillText();
         }
 
         string BuildFullText()
@@ -579,7 +780,7 @@ namespace ShelfIndicator
             if (max > 0 && list.Count > max)
                 lines.Add("<size=80%>+" + (list.Count - max) + " more</size>");
 
-            return "<size=130%>" + Percent() + "</size>\n" + string.Join("\n", lines.ToArray());
+            return "<size=130%>" + FillText() + "</size>\n" + string.Join("\n", lines.ToArray());
         }
 
         // Тег темного фону з потрібною прозорістю, напр. <mark=#000000CC>
@@ -645,7 +846,7 @@ namespace ShelfIndicator
         }
 
         // Якщо гравець вписав неправильний колір — беремо стандартний
-        // Свій розбір HEX, бо в IL2CPP-версії гри стандартний може бути вирізаний
+        // Свій розбір HEX (стандартний в IL2CPP-версії гри може бути вирізаний)
         static Color ParseColor(string hex, Color fallback)
         {
             if (string.IsNullOrEmpty(hex))

@@ -8,13 +8,17 @@
 		<Nullable>disable</Nullable>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<PlatformTarget>x64</PlatformTarget>
+		<DefineConstants>$(DefineConstants);IL2CPP</DefineConstants>
 		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
 		<CheckEolTargetFramework>false</CheckEolTargetFramework>
+		<GenerateDocumentationFile>false</GenerateDocumentationFile>
+		<!-- Папка гри -->
 		<GameDir>D:\steam\steamapps\common\Schedule I</GameDir>
 		<MLDir>$(GameDir)\MelonLoader\net6</MLDir>
 		<Il2CppDir>$(GameDir)\MelonLoader\Il2CppAssemblies</Il2CppDir>
 	</PropertyGroup>
 
+	<!-- Посилання на MelonLoader і "перекладені" файли гри. Private=false = не копіювати їх у bin -->
 	<ItemGroup>
 		<Reference Include="MelonLoader">
 			<HintPath>$(MLDir)\MelonLoader.dll</HintPath>
@@ -32,6 +36,7 @@
 			<HintPath>$(MLDir)\Il2CppInterop.Common.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
+
 		<Reference Include="Assembly-CSharp">
 			<HintPath>$(Il2CppDir)\Assembly-CSharp.dll</HintPath>
 			<Private>false</Private>
